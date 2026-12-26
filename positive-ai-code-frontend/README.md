@@ -4,6 +4,10 @@
 
 品牌标语：**一句话呈所想**。
 
+![主页](../docs/images/home.jpg)
+
+![对话生成与预览](../docs/images/chat.jpg)
+
 ## 功能特性
 
 ### 用户

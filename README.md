@@ -2,6 +2,32 @@
 
 一句话呈所想：Spring Boot + Vue 3 的 AI 零代码应用生成平台。
 
+在线体验：[https://www.xrpositive.xyz/](https://www.xrpositive.xyz/)
+
+![主页：一句话创建应用，下方是案例广场](docs/images/home.jpg)
+
+## 界面预览
+
+### 对话生成与实时预览
+
+左侧流式出码，右侧直接预览生成后的网站。支持 HTML、原生多文件、Vue 项目三种模式。
+
+![对话生成页：左侧代码日志，右侧美团风格网站预览](docs/images/chat.jpg)
+
+### 生成结果示例
+
+下面两站都是平台里一句话生成并部署出来的。
+
+| 音乐人官网 | 企业官网 |
+| --- | --- |
+| ![生成示例：音乐人官网](docs/images/generated-musician.jpg) | ![生成示例：企业官网](docs/images/generated-enterprise.jpg) |
+
+### 登录注册
+
+左右分栏，左侧角色会跟着输入动：眼球跟随、眨眼，填密码时还会捂眼。
+
+![登录页：左侧角色动画，右侧账号密码表单](docs/images/login.jpg)
+
 ## 功能概览
 
 - **对话生成**：支持 HTML / 原生多文件 / Vue 项目三种模式，SSE 流式出码与右侧实时预览
@@ -19,6 +45,21 @@
 | 后端 | Java 21、Spring Boot 3.5、MyBatis-Flex、LangChain4j、LangGraph4j、Redis、MySQL、COS |
 | 前端 | Vue 3、TypeScript、Vite、Ant Design Vue、Pinia、GSAP |
 
+## 架构一览
+
+```mermaid
+flowchart LR
+    User["用户输入一句话"] --> FE["Vue 3 前端"]
+    FE -->|"SSE 流式"| API["Spring Boot 接口"]
+    API --> WF["LangGraph4j 工作流"]
+    WF --> LLM["LangChain4j + 大模型"]
+    LLM --> Disk["代码落盘 / Vue 构建"]
+    Disk --> Preview["实时预览 / 一键部署"]
+    Disk --> Cover["截图封面 → COS"]
+```
+
+更细的图和说明见 [docs/architecture.md](docs/architecture.md)。
+
 ## 目录结构
 
 ```
@@ -29,6 +70,9 @@ Positive-ai-code/
 │   ├── create_table.sql
 │   ├── upgrade_app_category.sql
 │   └── upgrade_app_category_rel.sql
+├── docs/
+│   ├── architecture.md           # 架构图
+│   └── images/                   # README 截图
 └── README.md
 ```
 
@@ -84,5 +128,6 @@ npm run dev
 ## 相关文档
 
 - 前端说明：[positive-ai-code-frontend/README.md](positive-ai-code-frontend/README.md)
+- 架构说明：[docs/architecture.md](docs/architecture.md)
 - 登录角色动画参考：[Peek-Free-Login](https://github.com/liuqingsong1528/Peek-Free-Login)（MIT）
 - 仓库地址：https://github.com/2871273484/Positive-ai-code
