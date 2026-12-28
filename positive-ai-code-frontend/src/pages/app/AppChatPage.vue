@@ -252,6 +252,8 @@ import {
   deployApp as deployAppApi,
   deleteApp as deleteAppApi,
   generateAppCover,
+  submitChatGen,
+  waitChatGenTask,
 } from '@/api/appController'
 import { listAppChatHistory } from '@/api/chatHistoryController'
 import { CodeGenTypeEnum, formatCodeGenType } from '@/utils/codeGenTypes'
@@ -297,9 +299,6 @@ const userInput = ref('')
 const isGenerating = ref(false)
 const generatingStatus = ref('')
 const messagesContainer = ref<HTMLElement>()
-const PROGRESS_PREFIX = '[[PROGRESS]]'
-/** 后端 Vue 构建完成后附带的标记，收到后刷新右侧预览 */
-const BUILD_READY_MARKER = '[[BUILD_READY]]'
 
 // 对话历史相关
 const loadingHistory = ref(false)
@@ -471,6 +470,7 @@ const sendInitialMessage = async (prompt: string) => {
 
   // 开始生成
   isGenerating.value = true
+  generatingStatus.value = '排队中'
   await generateCode(prompt, aiMessageIndex)
 }
 
@@ -522,211 +522,51 @@ const sendMessage = async () => {
 
   // 开始生成
   isGenerating.value = true
-  generatingStatus.value = '已提交请求，正在连接…'
+  generatingStatus.value = '排队中'
   await generateCode(message, aiMessageIndex)
 }
 
-// 生成代码 - 使用 EventSource 处理流式响应
+// 生成代码：提交 RocketMQ 任务并轮询，完成后刷新对话和预览
 const generateCode = async (userMessage: string, aiMessageIndex: number) => {
-  let eventSource: EventSource | null = null
-  let streamCompleted = false
   const usePlainStream = isNativeCodeGen.value
-
   try {
-    // 获取 axios 配置的 baseURL
-    const baseURL = request.defaults.baseURL || API_BASE_URL
-
-    // 构建URL参数
-    const params = new URLSearchParams({
-      appId: appId.value || '',
+    generatingStatus.value = '排队中'
+    const res = await submitChatGen({
+      appId: appId.value,
       message: userMessage,
     })
-
-    const url = `${baseURL}/app/chat/gen/code?${params}`
-
-    // 创建 EventSource 连接
-    eventSource = new EventSource(url, {
-      withCredentials: true,
-    })
-
-    let fullContent = ''
-    let lastProgressAt = Date.now()
-    let lastCodeAt = Date.now()
-    let flushTimer: number | null = null
-
-    const flushStreamContent = () => {
-      flushTimer = null
-      messages.value[aiMessageIndex].content = fullContent
-      messages.value[aiMessageIndex].loading = false
-      if (usePlainStream) {
-        messages.value[aiMessageIndex].plain = true
-      }
-      // 必须滚代码块内部，否则只能看到开头，跟不上最新生成
-      void scrollToLatestCode(true)
+    if (res.data.code !== 0 || !res.data.data?.taskId) {
+      throw new Error(res.data.message || '提交生成任务失败')
     }
-
-    const scheduleFlush = () => {
-      // 原生大文件：短节流，兼顾实时跟进与主线程流畅
-      if (usePlainStream) {
-        if (flushTimer == null) {
-          flushTimer = window.setTimeout(flushStreamContent, 100)
-        }
-        return
+    await waitChatGenTask(res.data.data.taskId, (status) => {
+      if (status === 'QUEUED') {
+        generatingStatus.value = '排队中'
+      } else if (status === 'RUNNING') {
+        generatingStatus.value = '正在生成网站，请稍候…'
       }
-      flushStreamContent()
-    }
-
-    const finishStream = (opts?: { keepContent?: boolean; tip?: string }) => {
-      if (streamCompleted) return
-      streamCompleted = true
-      if (flushTimer != null) {
-        window.clearTimeout(flushTimer)
-        flushTimer = null
-      }
-      window.clearInterval(stallTimer)
-      if (opts?.tip) {
-        messages.value[aiMessageIndex].content =
-          (fullContent ? fullContent + '\n\n' : '') + opts.tip
-      } else if (opts?.keepContent !== false) {
-        messages.value[aiMessageIndex].content = fullContent
-      }
-      messages.value[aiMessageIndex].loading = false
-      if (usePlainStream) {
-        messages.value[aiMessageIndex].plain = true
-      }
-      isGenerating.value = false
-      generatingStatus.value = ''
-      eventSource?.close()
-      void scrollToLatestCode(true)
-    }
-
-    const showPreviewAfterStream = (delayMs = 400) => {
-      setTimeout(async () => {
-        await fetchAppInfo()
-        updatePreview()
-        // 封面截图走 Selenium，延后且不阻塞预览
-        setTimeout(() => {
-          void refreshAppCover()
-        }, 3000)
-      }, delayMs)
-    }
-
-    // 进度心跳不能无限续命：无新代码且无进度约 40s 则结束。
-    // Vue 构建阶段只有进度没有新代码，有进度时不能当空闲掐断。
-    const CODE_IDLE_MS = 40000
-    const TOTAL_IDLE_MS = 90000
-    const stallTimer = window.setInterval(() => {
-      if (streamCompleted) {
-        window.clearInterval(stallTimer)
-        return
-      }
-      const now = Date.now()
-      const progressStale = now - lastProgressAt > CODE_IDLE_MS
-      const codeIdle =
-        now - lastCodeAt > CODE_IDLE_MS && fullContent.length > 0 && progressStale
-      const totalIdle = now - lastProgressAt > TOTAL_IDLE_MS
-      if (codeIdle || totalIdle) {
-        finishStream({
-          tip: codeIdle
-            ? '⏳ 代码流已较久无更新，已自动结束。可预览已生成内容，或继续说明要改哪里。'
-            : '❌ 生成中断：长时间无响应。可点重试，或缩小需求后再生成',
-        })
-        if (codeIdle) {
-          message.warning('已自动结束空闲生成，正在加载预览')
-          showPreviewAfterStream(600)
-        } else {
-          message.error('生成中断，请重试')
-        }
-      }
-    }, 2000)
-
-    // 处理接收到的消息
-    eventSource.onmessage = function (event) {
-      if (streamCompleted) return
-
-      try {
-        const parsed = JSON.parse(event.data)
-        const content = parsed.d
-
-        if (content === undefined || content === null) {
-          return
-        }
-
-        lastProgressAt = Date.now()
-
-        // 进度：只更新右侧状态；已有代码时不要覆盖左侧正文
-        if (typeof content === 'string' && content.startsWith(PROGRESS_PREFIX)) {
-          let statusText = content.slice(PROGRESS_PREFIX.length)
-          // Vue 构建完成：立刻刷新预览（不等 done，done 紧随其后）
-          if (statusText.includes(BUILD_READY_MARKER)) {
-            statusText = statusText.replace(BUILD_READY_MARKER, '').trim() || '构建完成，正在加载预览…'
-            generatingStatus.value = statusText
-            updatePreview()
-            scrollToBottom()
-            return
-          }
-          generatingStatus.value = statusText
-          if (!fullContent) {
-            messages.value[aiMessageIndex].loading = true
-            messages.value[aiMessageIndex].content = statusText
-          }
-          scrollToBottom()
-          return
-        }
-
-        fullContent += content
-        lastCodeAt = Date.now()
-        generatingStatus.value = '正在流式生成网站代码…'
-        scheduleFlush()
-      } catch (error) {
-        console.error('解析消息失败:', error)
-        finishStream({ tip: '❌ 解析流式消息失败，请重试' })
-        message.error('生成失败，请重试')
-      }
-    }
-
-    // 处理done事件
-    eventSource.addEventListener('done', function () {
-      if (streamCompleted) return
-      finishStream()
-      showPreviewAfterStream(400)
-    })
-
-    // 处理business-error事件（后端限流等错误）
-    eventSource.addEventListener('business-error', function (event: MessageEvent) {
-      if (streamCompleted) return
-
-      try {
-        const errorData = JSON.parse(event.data)
-        console.error('SSE业务错误事件:', errorData)
-
-        const errorMessage = errorData.message || '生成过程中出现错误'
-        finishStream({ tip: `❌ ${errorMessage}` })
-        message.error(errorMessage)
-      } catch (parseError) {
-        console.error('解析错误事件失败:', parseError, '原始数据:', event.data)
-        finishStream({ tip: '❌ 服务器返回错误' })
-        message.error('服务器返回错误')
+      if (!messages.value[aiMessageIndex].content) {
+        messages.value[aiMessageIndex].content = generatingStatus.value
       }
     })
-
-    // 处理错误
-    eventSource.onerror = function () {
-      if (streamCompleted || !isGenerating.value) return
-      if (eventSource?.readyState === EventSource.CONNECTING && fullContent) {
-        finishStream()
-        showPreviewAfterStream(1000)
-      } else if (eventSource?.readyState === EventSource.CLOSED) {
-        finishStream({ tip: '❌ 生成连接已断开，请重试' })
-        message.error('生成连接已断开，请重试')
-      } else if (!fullContent && Date.now() - lastProgressAt > 20000) {
-        finishStream({ tip: '❌ SSE连接错误' })
-        message.error('生成失败，请重试')
-      }
-    }
+    await loadChatHistory()
+    updatePreview()
+    setTimeout(() => {
+      void refreshAppCover()
+    }, 3000)
+    isGenerating.value = false
+    generatingStatus.value = ''
+    void scrollToLatestCode(true)
   } catch (error) {
-    console.error('创建 EventSource 失败：', error)
-    handleError(error, aiMessageIndex)
+    console.error('生成代码失败：', error)
+    const tip = error instanceof Error ? error.message : '生成失败，请重试'
+    messages.value[aiMessageIndex].content = tip
+    messages.value[aiMessageIndex].loading = false
+    if (usePlainStream) {
+      messages.value[aiMessageIndex].plain = true
+    }
+    message.error(tip)
+    isGenerating.value = false
+    generatingStatus.value = ''
   }
 }
 

@@ -20,6 +20,8 @@ import com.xr.positiveaicode.model.dto.app.*;
 import com.xr.positiveaicode.model.entity.User;
 import com.xr.positiveaicode.model.enums.CodeGenTypeEnum;
 import com.xr.positiveaicode.model.vo.AppVO;
+import com.xr.positiveaicode.model.vo.CodeGenTaskVO;
+import com.xr.positiveaicode.service.CodeGenTaskService;
 import com.xr.positiveaicode.ratelimit.annotation.RateLimit;
 import com.xr.positiveaicode.ratelimit.enums.RateLimitType;
 import com.xr.positiveaicode.service.AppCategoryService;
@@ -68,6 +70,9 @@ public class AppController {
     @Resource
     private AppCategoryService appCategoryService;
 
+    @Resource
+    private CodeGenTaskService codeGenTaskService;
+
     /**
      * 下载应用代码
      *
@@ -111,12 +116,11 @@ public class AppController {
      * @return 应用 id
      */
     @PostMapping("/add")
-    public BaseResponse<Long> addApp(@RequestBody AppAddRequest appAddRequest, HttpServletRequest request) {
+    @RateLimit(limitType = RateLimitType.USER, rate = 5, rateInterval = 60, message = "创建应用过于频繁，请稍后再试")
+    public BaseResponse<CodeGenTaskVO> addApp(@RequestBody AppAddRequest appAddRequest, HttpServletRequest request) {
         ThrowUtils.throwIf(appAddRequest == null, ErrorCode.PARAMS_ERROR);
-        // 获取当前登录用户
         User loginUser = userService.getLoginUser(request);
-        Long appId = appService.createApp(appAddRequest, loginUser);
-        return ResultUtils.success(appId);
+        return ResultUtils.success(codeGenTaskService.submitCreateTask(appAddRequest, loginUser));
     }
 
 
@@ -367,6 +371,34 @@ public class AppController {
         ThrowUtils.throwIf(app == null, ErrorCode.NOT_FOUND_ERROR);
         // 获取封装类
         return ResultUtils.success(appService.getAppVO(app));
+    }
+
+    /**
+     * 提交代码生成任务，立即返回任务号，由 RocketMQ 消费者慢慢执行
+     */
+    @PostMapping("/chat/gen")
+    @RateLimit(limitType = RateLimitType.USER, rate = 5, rateInterval = 60, message = "AI 对话请求过于频繁，请稍后再试")
+    public BaseResponse<CodeGenTaskVO> submitChatGen(@RequestBody ChatGenRequest chatGenRequest,
+                                                     HttpServletRequest request) {
+        ThrowUtils.throwIf(chatGenRequest == null, ErrorCode.PARAMS_ERROR);
+        User loginUser = userService.getLoginUser(request);
+        return ResultUtils.success(codeGenTaskService.submitGenerateTask(chatGenRequest, loginUser));
+    }
+
+    /**
+     * 查询代码生成任务状态
+     */
+    @GetMapping("/chat/gen/task")
+    public BaseResponse<CodeGenTaskVO> getChatGenTask(@RequestParam String taskId, HttpServletRequest request) {
+        ThrowUtils.throwIf(StrUtil.isBlank(taskId), ErrorCode.PARAMS_ERROR, "任务 id 无效");
+        User loginUser = userService.getLoginUser(request);
+        Long id;
+        try {
+            id = Long.valueOf(taskId);
+        } catch (NumberFormatException e) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR, "任务 id 无效");
+        }
+        return ResultUtils.success(codeGenTaskService.getTaskForUser(id, loginUser));
     }
 
     /**

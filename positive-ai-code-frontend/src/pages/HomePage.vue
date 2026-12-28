@@ -12,6 +12,7 @@ import {
 import { useLoginUserStore } from '@/stores/loginUser'
 import {
   addApp,
+  waitChatGenTask,
   deleteApp,
   listMyAppVoByPage,
   listGoodAppVoByPage,
@@ -26,6 +27,7 @@ const loginUserStore = useLoginUserStore()
 
 const userPrompt = ref('')
 const creating = ref(false)
+const creatingStatus = ref('')
 
 const myApps = ref<API.AppVO[]>([])
 const myAppsPage = reactive({
@@ -163,23 +165,36 @@ const createApp = async () => {
   }
 
   creating.value = true
+  creatingStatus.value = '排队中'
   try {
     const res = await addApp({
       initPrompt: prompt,
     })
 
-    if (res.data.code === 0 && res.data.data) {
+    if (res.data.code === 0 && res.data.data?.taskId) {
+      message.success('已提交，正在排队创建…')
+      const task = await waitChatGenTask(res.data.data.taskId, (status) => {
+        if (status === 'QUEUED') {
+          creatingStatus.value = '排队中'
+        } else if (status === 'RUNNING') {
+          creatingStatus.value = '正在创建应用…'
+        }
+      })
+      if (!task.appId) {
+        throw new Error('创建完成但未返回应用 id')
+      }
       message.success('应用创建成功')
-      const appId = String(res.data.data)
-      await router.push(`/app/chat/${appId}`)
+      await router.push(`/app/chat/${task.appId}`)
     } else {
       message.error('创建失败：' + res.data.message)
     }
   } catch (error) {
     console.error('创建应用失败：', error)
-    message.error('创建失败，请重试')
+    const tip = error instanceof Error ? error.message : '创建失败，请重试'
+    message.error(tip)
   } finally {
     creating.value = false
+    creatingStatus.value = ''
   }
 }
 
@@ -490,6 +505,7 @@ onUnmounted(() => {
               <span v-else class="submit-loading" />
             </button>
           </div>
+          <p v-if="creating" class="creating-status">{{ creatingStatus || '排队中' }}</p>
         </div>
 
         <div class="quick-actions">
@@ -982,6 +998,13 @@ onUnmounted(() => {
   border: 2px solid rgba(255, 255, 255, 0.35);
   border-top-color: #fff;
   animation: spin 0.7s linear infinite;
+}
+
+.creating-status {
+  margin: 10px 4px 0;
+  color: #0f766e;
+  font-size: 14px;
+  font-weight: 600;
 }
 
 .quick-actions {

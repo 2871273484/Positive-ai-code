@@ -2,9 +2,9 @@
 /* eslint-disable */
 import request from '@/request'
 
-/** 此处后端没有提供注释 POST /app/add */
+/** 创建应用（异步入队） POST /app/add */
 export async function addApp(body: API.AppAddRequest, options?: { [key: string]: any }) {
-  return request<API.BaseResponseLong>('/app/add', {
+  return request<API.BaseResponseCodeGenTaskVO>('/app/add', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -12,6 +12,59 @@ export async function addApp(body: API.AppAddRequest, options?: { [key: string]:
     data: body,
     ...(options || {}),
   })
+}
+
+/** 提交代码生成任务 POST /app/chat/gen */
+export async function submitChatGen(body: API.ChatGenRequest, options?: { [key: string]: any }) {
+  return request<API.BaseResponseCodeGenTaskVO>('/app/chat/gen', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    data: body,
+    ...(options || {}),
+  })
+}
+
+/** 查询代码生成任务 GET /app/chat/gen/task */
+export async function getChatGenTask(
+  params: API.getChatGenTaskParams,
+  options?: { [key: string]: any }
+) {
+  return request<API.BaseResponseCodeGenTaskVO>('/app/chat/gen/task', {
+    method: 'GET',
+    params: {
+      ...params,
+    },
+    ...(options || {}),
+  })
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+/** 轮询任务直到完成或失败 */
+export async function waitChatGenTask(
+  taskId: string,
+  onStatus?: (status?: string) => void,
+  timeoutMs = 40 * 60 * 1000
+) {
+  const started = Date.now()
+  while (Date.now() - started < timeoutMs) {
+    const res = await getChatGenTask({ taskId })
+    if (res.data.code !== 0 || !res.data.data) {
+      throw new Error(res.data.message || '查询任务失败')
+    }
+    const task = res.data.data
+    onStatus?.(task.status)
+    if (task.status === 'DONE') {
+      return task
+    }
+    if (task.status === 'FAILED') {
+      throw new Error(task.errorMessage || '生成失败，请重试')
+    }
+    await sleep(1500)
+  }
+  throw new Error('等待超时，请稍后在对话里重试')
 }
 
 /** 此处后端没有提供注释 POST /app/admin/delete */

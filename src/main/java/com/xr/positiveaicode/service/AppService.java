@@ -38,6 +38,11 @@ public interface AppService extends IService<App> {
 
     Flux<String> chatToGenCode(Long appId, String message, User loginUser);
 
+    /**
+     * @param persistUserMessage 是否写入用户消息；任务重试时避免重复落库
+     */
+    Flux<String> chatToGenCode(Long appId, String message, User loginUser, boolean persistUserMessage);
+
     String deployApp(Long appId, User loginUser);
 
     void generateAppScreenshotAsync(Long appId, String appUrl);

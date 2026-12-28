@@ -3,6 +3,29 @@ declare namespace API {
     initPrompt?: string
   }
 
+  type ChatGenRequest = {
+    appId?: number | string
+    message?: string
+  }
+
+  type CodeGenTaskVO = {
+    taskId?: string
+    status?: string
+    taskType?: string
+    appId?: string
+    errorMessage?: string
+  }
+
+  type BaseResponseCodeGenTaskVO = {
+    code?: number
+    data?: CodeGenTaskVO
+    message?: string
+  }
+
+  type getChatGenTaskParams = {
+    taskId: string
+  }
+
   type AppAdminUpdateRequest = {
     id?: number
     appName?: string

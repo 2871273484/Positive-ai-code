@@ -42,10 +42,29 @@ knife4j:
 
 # 应用部署：由后端 /api/deployed/{key}/ 提供静态文件（经 Nginx 反代 /api 即可）
 # deploy-host 须指向该接口前缀；deploy-root 为落盘目录（默认 user.dir/tmp/code_deploy）
+# RocketMQ：入口投递生成任务，消费者按并发慢慢执行
+rocketmq:
+  name-server: 127.0.0.1:9876
+  producer:
+    group: positive-ai-code-producer
+    send-message-timeout: 5000
+    retry-times-when-send-failed: 3
 code:
   deploy-host: http://localhost:8080/api/deployed
   # 留空则使用 {user.dir}/tmp/code_deploy
   deploy-root:
+  gen:
+    topic: codegen-task
+    consumer-group: codegen-worker
+    # 同时真正执行的生成任务数，可按机器和模型额度调整
+    consumer-concurrency: 8
+    # 待处理上限，超出才拒绝；日常高峰继续排队慢慢消费
+    max-pending: 1000000
+    backlog-warn-pending: 1000
+    resend-after-seconds: 15
+    resend-batch-size: 50
+    stale-running-minutes: 26
+    recover-interval-ms: 10000
   # Vue 项目 npm 构建并发控制（防止多个 npm 同时跑把内存打爆）
   vue-build:
     max-concurrent: 1
