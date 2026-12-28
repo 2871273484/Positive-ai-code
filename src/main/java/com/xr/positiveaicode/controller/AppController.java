@@ -22,10 +22,12 @@ import com.xr.positiveaicode.model.enums.CodeGenTypeEnum;
 import com.xr.positiveaicode.model.vo.AppVO;
 import com.xr.positiveaicode.ratelimit.annotation.RateLimit;
 import com.xr.positiveaicode.ratelimit.enums.RateLimitType;
+import com.xr.positiveaicode.langgraph4j.CodeGenWorkflow;
 import com.xr.positiveaicode.service.AppCategoryService;
 import com.xr.positiveaicode.service.AppService;
 import com.xr.positiveaicode.service.ProjectDownloadService;
 import com.xr.positiveaicode.service.UserService;
+import com.xr.positiveaicode.stream.CodeGenStreamGate;
 import jakarta.annotation.Resource;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -41,9 +43,11 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 import java.io.File;
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 
 /**
  * 应用 控制层。
@@ -67,6 +71,9 @@ public class AppController {
 
     @Resource
     private AppCategoryService appCategoryService;
+
+    @Resource
+    private CodeGenStreamGate codeGenStreamGate;
 
     /**
      * 下载应用代码
@@ -115,8 +122,14 @@ public class AppController {
         ThrowUtils.throwIf(appAddRequest == null, ErrorCode.PARAMS_ERROR);
         // 获取当前登录用户
         User loginUser = userService.getLoginUser(request);
-        Long appId = appService.createApp(appAddRequest, loginUser);
-        return ResultUtils.success(appId);
+        CodeGenStreamGate.Ticket ticket = codeGenStreamGate.enqueue();
+        try {
+            ticket.awaitAdmission(15, TimeUnit.MINUTES);
+            Long appId = appService.createApp(appAddRequest, loginUser);
+            return ResultUtils.success(appId);
+        } finally {
+            codeGenStreamGate.leave(ticket);
+        }
     }
 
 
@@ -387,17 +400,16 @@ public class AppController {
         ThrowUtils.throwIf(StrUtil.isBlank(message), ErrorCode.PARAMS_ERROR, "用户消息不能为空");
         // 获取当前登录用户
         User loginUser = userService.getLoginUser(request);
-        // 调用服务生成代码（流式）
-        Flux<String> contentFlux = appService.chatToGenCode(appId, message, loginUser);
-        // 转换为 ServerSentEvent 格式；连接超时等错误要推给前端，避免一直转圈
-        return contentFlux
-                .map(chunk -> {
-                    Map<String, String> wrapper = Map.of("d", chunk);
-                    String jsonData = JSONUtil.toJsonStr(wrapper);
-                    return ServerSentEvent.<String>builder()
-                            .data(jsonData)
-                            .build();
-                })
+        CodeGenStreamGate.Ticket ticket = codeGenStreamGate.enqueue();
+        Flux<ServerSentEvent<String>> waitingFlux = Flux.interval(Duration.ZERO, Duration.ofSeconds(5))
+                .map(tick -> toSseEvent(CodeGenWorkflow.PROGRESS_PREFIX + "排队中"))
+                .takeUntilOther(Mono.fromFuture(ticket.admittedFuture()));
+        Flux<ServerSentEvent<String>> generateFlux = Mono.fromFuture(ticket.admittedFuture())
+                .flatMapMany(ignored -> appService.chatToGenCode(appId, message, loginUser))
+                .map(this::toSseEvent);
+        // 入口先排队，拿到名额后再走原来的流式生成
+        return waitingFlux
+                .concatWith(generateFlux)
                 .onErrorResume(error -> {
                     log.error("代码生成流失败, appId={}: {}", appId, error.getMessage(), error);
                     String tip = friendlyStreamError(error);
@@ -416,7 +428,15 @@ public class AppController {
                                 .event("done")
                                 .data("")
                                 .build()
-                ));
+                ))
+                .doFinally(signalType -> codeGenStreamGate.leave(ticket));
+    }
+
+    private ServerSentEvent<String> toSseEvent(String chunk) {
+        Map<String, String> wrapper = Map.of("d", chunk);
+        return ServerSentEvent.<String>builder()
+                .data(JSONUtil.toJsonStr(wrapper))
+                .build();
     }
 
     private static String friendlyStreamError(Throwable error) {
