@@ -14,9 +14,9 @@ import com.xr.positiveaicode.model.enums.UserRoleEnum;
 import com.xr.positiveaicode.model.vo.LoginUserVO;
 import com.xr.positiveaicode.model.vo.UserVO;
 import com.xr.positiveaicode.service.UserService;
+import com.xr.positiveaicode.utils.PasswordUtils;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.stereotype.Service;
-import org.springframework.util.DigestUtils;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -81,16 +81,15 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User>  implements U
         if (userPassword.length() < 8) {
             throw new BusinessException(ErrorCode.PARAMS_ERROR, "密码长度过段");
         }
-        // 2. 密码加密
-        String encryptPassword = getEncryptPassword(userPassword);
-        // 3. 查询用户是否存在
+        // 2. 按账号查出用户，再校验密码哈希（BCrypt 每次盐不同，不能直接等值查询）
         QueryWrapper queryWrapper = new QueryWrapper();
         queryWrapper.eq("userAccount", userAccount);
-        queryWrapper.eq("userPassword", encryptPassword);
         User user = this.mapper.selectOneByQuery(queryWrapper);
-        if (user == null) {
+        if (user == null || !PasswordUtils.matches(userPassword, user.getUserPassword())) {
             throw new BusinessException(ErrorCode.PARAMS_ERROR, "用户不存在或密码错误");
         }
+        // 3. 历史 MD5 哈希在登录成功后升级为 BCrypt
+        upgradePasswordHashIfNeeded(user, userPassword);
         request.getSession().setAttribute(USER_LOGIN_STATE, user);
         return this.getLoginUserVO(user);
     }
@@ -107,9 +106,23 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User>  implements U
 
     @Override
     public String getEncryptPassword(String userPassword) {
-        // 盐值，混淆密码
-        final String SALT = "positive";
-        return DigestUtils.md5DigestAsHex((SALT + userPassword).getBytes());
+        return PasswordUtils.hash(userPassword);
+    }
+
+    /**
+     * 将历史 MD5 密码升级为 BCrypt，失败不影响本次登录
+     */
+    private void upgradePasswordHashIfNeeded(User user, String rawPassword) {
+        if (user == null || !PasswordUtils.needsRehash(user.getUserPassword())) {
+            return;
+        }
+        String bcryptHash = getEncryptPassword(rawPassword);
+        User upgrade = new User();
+        upgrade.setId(user.getId());
+        upgrade.setUserPassword(bcryptHash);
+        if (this.updateById(upgrade)) {
+            user.setUserPassword(bcryptHash);
+        }
     }
 
     @Override
@@ -244,8 +257,7 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User>  implements U
         }
 
         User loginUser = getLoginUser(request);
-        String encryptOld = getEncryptPassword(oldPassword);
-        if (!encryptOld.equals(loginUser.getUserPassword())) {
+        if (!PasswordUtils.matches(oldPassword, loginUser.getUserPassword())) {
             throw new BusinessException(ErrorCode.PARAMS_ERROR, "原密码错误");
         }
 

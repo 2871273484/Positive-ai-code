@@ -45,10 +45,10 @@ public interface UserService extends IService<User> {
     LoginUserVO getLoginUserVO(User user);
 
     /**
-     * 获取加密密码
+     * 获取密码哈希（BCrypt）
      *
-     * @param userPassword
-     * @return
+     * @param userPassword 明文密码
+     * @return BCrypt 哈希
      */
     String getEncryptPassword(String userPassword);
 
